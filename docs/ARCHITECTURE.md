@@ -30,9 +30,14 @@ How Atlas fits together. Keep this short and current as the design evolves.
 │     └── results back into context; compact when it's full   │
 │                                                              │
 │   memory · rag (embed / store / retrieve) · skills (SKILL.md)│
+│                                                              │
+│   model_hub ──> sources: Ollama library · Hugging Face ·     │
+│                 local .gguf · (other registries)             │
+│   storage_usage ──> bytes per category (chats, models, …)    │
 └───────────────┬─────────────────────────────────────────────┘
                 │
    services/ (email, research, hardware)  ·  data/ (JSON, markdown, SQLite)
+   models on disk: Ollama's models folder · Hugging Face cache
 ```
 
 ## Layers & the one rule
@@ -42,7 +47,9 @@ How Atlas fits together. Keep this short and current as the design evolves.
 3. **core/** — the actual logic. **Must not import FastAPI.** This keeps it
    testable and reusable from a script or CLI.
 4. **services/** — features that compose core (email, research, hardware).
-5. **data/** — local persistence (gitignored, per-machine).
+5. **data/** — local persistence (gitignored, per-machine). Model weights are
+   the exception: they live where their tool keeps them (Ollama's models folder,
+   the Hugging Face cache), and Atlas manages them through `core/model_hub/`.
 
 The one rule that keeps this clean: **dependencies point downward.** `api`
 depends on `core`; `core` never depends on `api`.
@@ -66,6 +73,26 @@ depends on `core`; `core` never depends on `api`.
   assembled in, the stuff/search/retrieve router, and compaction.
 - **Memory / Skills / Characters** = data the assistant reads, writes, and (for
   skills) improves over time. Skills follow the Agent Skills `SKILL.md` format.
+- **`ModelSource`** (`core/model_hub/`, Phase 3) — the seam for *managing* models,
+  separate from `ChatProvider` (which *talks* to them). Each source implements
+  `search` / `download` (yields progress) / `delete` / `list_installed`:
+  - **Ollama library** → Ollama `/api/pull` and `/api/delete`.
+  - **Hugging Face, GGUF** → the same Ollama pull with an `hf.co/<user>/<repo>:<quant>`
+    name; `huggingface_hub` is only used to search repos and list quant files.
+  - **Hugging Face, raw files** (Whisper, Piper, rerankers) → `huggingface_hub`
+    into the HF cache; deleted via `scan_cache_dir()`.
+  - **Local file** → upload a `.gguf` with `/api/blobs`, name it with `/api/create`.
+  - Later: other registries (ModelScope, direct URLs) are just another class.
+  Routes (`api/routes/models.py`) and the UI see one merged list with a source
+  tag, so adding a source never touches them.
+- **Storage usage** (`core/storage_usage/`, Phase 3) — a registry of
+  *category → folder or size function* (conversations, models per source,
+  agents, characters, skills, memory DB, RAG index) behind `GET /api/storage`.
+  Each feature registers its own data with one line. Sizes are **computed on
+  read, never stored** in the data itself (a file can't know its size before
+  it's written, and the number goes stale on every save). Per-item sizes
+  (`size_bytes` on a conversation, model or character) come from the same
+  helpers. Disk usage and live RAM/VRAM (`/api/ps`) are reported separately.
 
 ## Request lifecycle (chat)
 

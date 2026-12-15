@@ -1,4 +1,4 @@
-"""Chat request/response models — YOUR job to design (GUIDE.md, Phase 1).
+"""Chat request/response models (GUIDE.md, Phases 1–2).
 
 Pydantic models validate the JSON coming from the browser, so your route
 handlers receive typed, checked data instead of raw dicts. If a request is
@@ -8,7 +8,6 @@ What you'll likely need:
   - A Message     : role ("system" | "user" | "assistant") + content (str).
   - A ChatRequest : a list of messages, an optional model name, a stream flag.
 
-Define them below with pydantic's BaseModel.
 """
 
 from __future__ import annotations
@@ -17,11 +16,14 @@ from pydantic import BaseModel, Field
 
 from backend.core.llm.base import Message
 
-# TODO: define your Message and ChatRequest models.
-
 
 class ChatRequest(BaseModel):
     """Body of POST /api/chat. If `model` is omitted, the default from settings is used."""
+
+    # The unique identifier of the conversation, which can be None if not specified.
+    conversation_id: str | None = Field(
+        default=None, description="Saved chat this message belongs to, if any."
+    )
 
     # A list of messages in the chat, which must contain at least one message.
     messages: list[Message] = Field(min_length=1, description="A list of messages in the chat.")

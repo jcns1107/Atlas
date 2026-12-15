@@ -52,6 +52,11 @@ class StreamChunk(BaseModel):
         default=None,
         description="The number of tokens in the prompt, if known. Only set on done chunk.",
     )
+    context_window: int | None = Field(
+        default=None,
+        description="The context window size of the model, if known. Only set on done chunk.",
+    )
+
     output_tokens: int | None = Field(
         default=None,
         description="The number of tokens in the output, if known. Only set on done chunk.",

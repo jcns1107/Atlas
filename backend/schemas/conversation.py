@@ -1,11 +1,12 @@
 """Conversation Schema (GUIDE.md, Phase 2)"""
 
 from __future__ import annotations
+
 from datetime import datetime
 
 from pydantic import BaseModel, Field
 
-from backend.core.conversations.models import DEFAULT_TITLE
+from backend.core.conversations.models import DEFAULT_TITLE, Conversation
 
 
 class ConversationCreate(BaseModel):
@@ -47,9 +48,16 @@ class ConversationSummary(BaseModel):
 
     id: str = Field(description="The unique identifier of the conversation.")
     title: str = Field(description="The title of the conversation.")
+    size_bytes: int = Field(description="The size of the conversation in bytes.")
     model: str | None = Field(
         default=None, description="The model used for the conversation, if any."
     )
     updated_at: datetime = Field(
         description="The timestamp when the conversation was last updated."
     )
+
+
+class ConversationDetail(Conversation):
+    """Schema for detailed information about a conversation."""
+
+    size_bytes: int = Field(description="Size of the conversation's JSON file in bytes.")

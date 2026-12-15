@@ -50,3 +50,7 @@ Thumbs.db
 .vscode/*
 !.vscode/extensions.json
 *.swp
+
+# ---- Personal study notes (local only) ----
+GUIDE_PHASE_2.md
+GUIDE_PHASE_3.md

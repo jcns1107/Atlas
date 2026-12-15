@@ -1,26 +1,22 @@
-"""Model endpoints — YOUR job to implement (GUIDE.md, Phases 1 & 3).
+"""Model endpoints (GUIDE.md, Phases 1 & 3).
 
-Two things live here eventually:
-  - GET /api/models           -> which models the user has pulled into Ollama.
-  - GET /api/models/recommend -> models that fit this machine (use
-                                 backend/services/hardware/).
+  - GET /api/models           -> names of the models pulled into Ollama (the chat
+                                 picker uses this; [] when Ollama isn't running).
+  - GET /api/models/recommend -> this machine's RAM/CPU, the context window the
+                                 estimates assume, and catalog models with a fit
+                                 badge (logic in backend/services/hardware/).
 
-Why: the UI needs to know what models exist (to populate the picker) and which
-ones are safe to run on the user's hardware.
-
-Hints:
-  - Ollama lists installed models at  GET {OLLAMA_BASE_URL}/api/tags.
-  - Handle Ollama not running yet — return an empty list, don't crash the page.
-
-Both routes return 501 for now so the app boots and they appear in /docs.
+Routes stay thin: they call Ollama or a service and shape the JSON for the UI.
 """
 
 from __future__ import annotations
 
 import httpx2
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
 from backend.api.deps import provider
+from backend.config import settings
+from backend.services.hardware.recommend import recommend_models, system_profile
 
 router = APIRouter(tags=["models"])
 
@@ -37,5 +33,12 @@ async def list_models() -> list[str]:
 
 
 @router.get("/models/recommend")
-async def recommend():
-    raise HTTPException(status_code=501, detail="Not implemented yet — see GUIDE.md Phase 3.")
+async def recommend() -> dict:
+    """Return this machine's specs and which catalog models fit it."""
+    profile = system_profile()
+    installed = await list_models()  # reuses the "Ollama is down -> []" handling
+    return {
+        "system": profile,
+        "num_ctx": settings.ollama_num_ctx,
+        "models": recommend_models(profile, installed),
+    }

@@ -107,6 +107,7 @@ class OllamaProvider:
                         yield StreamChunk(
                             kind="done",
                             prompt_tokens=data.get("prompt_eval_count"),
+                            context_window=self.num_ctx,
                             output_tokens=data.get("eval_count"),
                         )
                         break

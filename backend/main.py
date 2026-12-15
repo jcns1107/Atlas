@@ -17,7 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from backend.api.routes import chat, models, conversations
+from backend.api.routes import chat, conversations, models
 from backend.config import DATA_DIR, FRONTEND_DIR
 
 

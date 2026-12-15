@@ -166,21 +166,56 @@ how thinking models separate reasoning (`message.thinking`) from the answer.
    file I/O, so save with `await asyncio.to_thread(store.save, conv)`. Until
    then the UI keeps messages in memory and says so under the composer; the
    moment the field exists (it reads `/openapi.json`), that note disappears.
+9. **Show how big each chat is.** Add `size_bytes: int` to `ConversationSummary`
+   (and the full conversation response) in
+   [backend/schemas/conversation.py](backend/schemas/conversation.py), filled
+   from the JSON file's `Path.stat().st_size` when you list or get. Don't store
+   it *inside* the conversation: it changes on every save, and the file would
+   have to know its own size before it's written. Sizes are **computed on read,
+   never saved**. The UI shows it in the chat's settings. (Phase 3 rolls this up
+   into a storage report for everything.)
 
 ✅ **Done when:** you can have two separate chats, reload the page, and they're
 still there — and you can see how full the context window is.
 
 ---
 
-## Phase 3 — Hardware-aware model management
+## Phase 3 — Model management: any source, any size
 
-🎯 **Goal:** see recommended models, what each one can do, and manage them from
-the UI.
+🎯 **Goal:** see recommended models, what each one can do, and **download and
+delete models from more than one place** (Ollama's library, Hugging Face, a file
+on your disk) without leaving the UI — and see how much disk everything takes.
 
-📚 **Learn:** the Ollama REST API (`/api/tags`, `/api/show`, `/api/ps`,
-`/api/pull`, `/api/delete`); model **capabilities** (tools, thinking, vision,
-embedding); quantization and why a bigger context costs memory; streaming
-progress responses.
+📚 **Learn:**
+- the Ollama REST API (`/api/tags`, `/api/show`, `/api/ps`, `/api/pull`,
+  `/api/delete`, `/api/blobs`, `/api/create`); model **capabilities** (tools,
+  thinking, vision, embedding); quantization and why a bigger context costs
+  memory; streaming progress responses.
+- **Hugging Face Hub basics** — think "GitHub for models". A *repo* (e.g.
+  `Qwen/Qwen3-4B-GGUF`) holds *files*, and one repo often has the same model at
+  several quantizations (`Q4_K_M` ≈ small and good enough, `Q8_0` ≈ bigger and
+  closer to the original). **GGUF** is the file format Ollama and llama.cpp run.
+  Downloads land in a local *cache* (`~/.cache/huggingface/hub` by default). Some
+  repos are *gated* (you accept a licence on the website first) and need an
+  access token.
+- the `huggingface_hub` Python library: `HfApi().list_models(...)` to search,
+  `model_info(..., files_metadata=True)` to see a repo's files and sizes,
+  `hf_hub_download` / `snapshot_download` to download, `scan_cache_dir()` to see
+  what's on disk and delete it.
+
+**Where models can come from (the "sources"):**
+
+| Source | Download with | Delete with | Difficulty |
+| --- | --- | --- | --- |
+| **Ollama library** (`qwen3:4b`) | Ollama `/api/pull` | Ollama `/api/delete` | easy |
+| **Hugging Face, GGUF** (`hf.co/<user>/<repo>:Q4_K_M`) | the *same* Ollama `/api/pull` — Ollama fetches it from Hugging Face for you | Ollama `/api/delete` | easy — the trick most people don't know |
+| **Hugging Face, other files** (Whisper, Piper voices, rerankers, safetensors) | `huggingface_hub` into the HF cache | `scan_cache_dir()` → `delete_revisions(...)` → `.execute()` | medium |
+| **A file you already have** (a `.gguf` from LM Studio, a download, a friend) | upload with `/api/blobs`, then `/api/create` gives it a name | Ollama `/api/delete` | medium |
+| **Other registries** (e.g. ModelScope — Ollama accepts `modelscope.cn/...` names too, check its docs), a direct URL | depends | depends | stretch |
+
+So for *chat* models, Hugging Face is mostly "build the right name and let Ollama
+do the work". You only need `huggingface_hub` for searching, for files Ollama
+can't run (the voice models in Phase 15), and for cleaning the HF cache.
 
 🔨 **Steps:**
 1. Implement the recommender in
@@ -189,13 +224,47 @@ progress responses.
    each model with a "comfortable / tight / too large" badge.
 2. Call `/api/show` for each installed model and badge its capabilities — you'll
    use this in Phase 5 to stop an agent from picking a model that can't call tools.
-3. Add `POST /api/models/pull` that proxies Ollama's pull and streams progress.
-4. Add delete. Show installed size + a one-click "use this model".
-5. *(Stretch)* detect GPU VRAM and prefer it over system RAM in the recommender;
-   show what's loaded right now with `/api/ps`.
+3. **A `ModelSource` interface** in a new `core/model_hub/` package (no FastAPI
+   in here). Same idea as `ChatProvider`: one small contract, many
+   implementations — something like `search(query)`, `download(ref)` (an async
+   generator yielding progress: bytes done / total), `delete(ref)` and
+   `list_installed()` (name, size on disk, source). *Why an interface?* Every new
+   place you find models becomes one new class; the routes and the UI never change.
+   > This talks to Ollama's *management* endpoints, not to the model itself —
+   > chat calls still go through the `core/llm/` providers.
+4. **Ollama source** — `POST /api/models/pull` proxies Ollama's `/api/pull` and
+   streams its progress (`status`, `completed`, `total`) as SSE, exactly like
+   chat. `DELETE /api/models/{name}` calls Ollama's `/api/delete`.
+5. **Hugging Face source (the easy half)** — search GGUF repos with
+   `huggingface_hub`, list the quant files of the repo the user picks, turn the
+   choice into `hf.co/<user>/<repo>:<quant>` and hand it to the Ollama source.
+   Download and delete come for free — you just built them.
+6. **Hugging Face source (the raw half)** — `hf_hub_download` into the HF cache,
+   for models Ollama can't run. It blocks, so call it with `asyncio.to_thread`.
+   For delete, `scan_cache_dir()` lists each repo with its size; delete the
+   revisions you no longer want. Add `hf_token: str = ""` to `config.py` (read
+   from `.env`, never logged) for gated repos.
+7. **Local file source** — import a `.gguf` that's already on disk: hash it
+   (sha256), upload it to `/api/blobs/sha256:<hash>`, then `/api/create` names
+   it. Now it shows up in Ollama like any other model.
+8. **One Models view** in the UI (frontend by Claude): every installed model from
+   every source, a source badge, size on disk, "use this model", delete (with a
+   confirm, and a warning if a chat or agent still uses it), and a download box
+   with a progress bar.
+9. **Storage report** — a small `core/storage_usage/` module + `GET /api/storage`
+   that returns how many bytes each kind of data uses: conversations and models
+   (per source) now; agents, characters, skills, the memory database and the RAG
+   index as later phases add them. Make it a registry of *category → folder or
+   function*, so each future phase adds one line instead of touching the logic.
+   Sum file sizes with `Path.stat().st_size`; for Ollama use the `size` from
+   `/api/tags` (careful: models can share layers, so the plain sum slightly
+   over-counts). Add what's loaded in RAM / VRAM *right now* from `/api/ps` as a
+   separate "live" line — disk and memory are different budgets.
+10. *(Stretch)* detect GPU VRAM and prefer it over system RAM in the recommender.
 
-✅ **Done when:** you can pull and select a model without leaving the browser, and
-you can see at a glance which models support tools.
+✅ **Done when:** you can download a model from the Ollama library *and* one from
+Hugging Face, use it, and delete it — all from the browser — and you can see at a
+glance which models support tools and how much disk Atlas is using.
 
 ---
 
@@ -482,6 +551,9 @@ top-p) change "personality"; a bit of UI/UX for the character builder.
 3. Character builder UI (avatar, traits, example dialogue).
 4. *(Stretch toward "talk with your agents")* give each character its own TTS
    voice once voice mode exists — see [Phase 15](#phase-15--voice-mode-talk-to-atlas).
+5. Register `data/characters/` in the Phase 3 storage report and show each
+   character's size (its JSON + avatar) in the builder — same "computed on read"
+   rule as conversations.
 
 ✅ **Done when:** you create a character with a distinct voice and it stays in
 character across a conversation.
@@ -495,22 +567,91 @@ character across a conversation.
 📚 **Learn:** the Anthropic & OpenAI SDKs (`uv sync --extra api`); keeping keys
 and model ids in `.env`; token/cost basics; **prompt caching** (why your stable
 prompt prefix from Phase 5 now saves money); the OpenAI-compatible API that many
-servers speak — including Ollama itself, at `http://localhost:11434/v1`.
+servers speak — including Ollama itself, at `http://localhost:11434/v1`; **free
+hosted tiers** (NVIDIA, Google, Groq, OpenRouter… see below) — what "free" costs
+you in rate limits and privacy; HTTP `429` + `Retry-After`.
+
+### 🆓 Free hosted model APIs (snapshot: December 2026)
+
+Several services let you call big models (often far larger than your PC could
+run) **for free, with limits**. Almost all of them speak the **OpenAI-compatible**
+API, so **one provider class covers them all** — only the base URL, key and model
+id change. Free tiers change every few months, so treat this table as a snapshot
+and check each link before relying on a number.
+
+| Service | What's free | Limits (from the official page) | OpenAI-compatible base URL | Privacy on the free tier |
+| --- | --- | --- | --- | --- |
+| [NVIDIA build.nvidia.com](https://build.nvidia.com) (NIM) | "Free inference with leading models"; free NVIDIA Developer account, `nvapi-…` key | not published on the pages checked (community reports ≈ 40 req/min; your limit shows on the site) | `https://integrate.api.nvidia.com/v1` | not stated → treat as **not private** |
+| [Google AI Studio](https://aistudio.google.com) (Gemini API) | the "unpaid quota" | per model, shown in AI Studio; daily quota resets at midnight Pacific ([rate limits](https://ai.google.dev/gemini-api/docs/rate-limits)) | `https://generativelanguage.googleapis.com/v1beta/openai/` | ⚠️ used "to provide, improve, and develop Google products", humans may review it — *"Do not submit sensitive, confidential, or personal information"* ([terms](https://ai.google.dev/gemini-api/terms); paid-tier data terms apply in the EEA, Switzerland and UK) |
+| [Groq](https://console.groq.com) | Free plan | per-model RPM / RPD / TPM / TPD ([rate limits](https://console.groq.com/docs/rate-limits)) | `https://api.groq.com/openai/v1` | no retention of inputs by default; Zero Data Retention available ([your data](https://console.groq.com/docs/your-data)) |
+| [OpenRouter](https://openrouter.ai) | models with a `:free` suffix ([list](https://openrouter.ai/models?max_price=0)) | 20 req/min; 50 req/day (1,000/day once you've bought ≥ $10 credits) ([limits](https://openrouter.ai/docs/api-reference/limits)) | `https://openrouter.ai/api/v1` | depends on the upstream provider; a separate account setting for free models lets you **block providers that train on prompts** ([privacy](https://openrouter.ai/docs/features/privacy-and-logging)) |
+| [Cloudflare Workers AI](https://developers.cloudflare.com/workers-ai/) | 10,000 "Neurons" per day | resets 00:00 UTC; some big models need a paid plan ([pricing](https://developers.cloudflare.com/workers-ai/platform/pricing/)) | `https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1` | not stated |
+| [Cohere](https://dashboard.cohere.com) | trial key | 20 chat req/min, **1,000 calls/month** ([rate limits](https://docs.cohere.com/docs/rate-limits)) | own API (not checked for OpenAI compatibility) | not stated |
+
+**No longer free (checked December 2026)** — you'll still find old blog posts
+recommending these: **GitHub Models** (retired 30 July 2026) · **Hugging Face
+Inference Providers** (no monthly credits for free accounts; PRO includes $2/month)
+· **Mistral** (free mode has "no API usage") · **Cerebras** ($5 trial credit, needs
+a card, expires after 30 days) · **SambaNova** (card + credits) · **Ollama Cloud**
+(pay per token, no free allowance — but worth knowing: once you `ollama signin`,
+`<model>:cloud` names run through your *local* Ollama API, so your existing
+`OllamaProvider` works unchanged; Ollama says it doesn't train on that data).
+
+> ⚠️ **Free usually means "you pay with data".** Atlas's safety rule (CLAUDE.md):
+> never give one agent private data + untrusted content + a way to send data out.
+> Add a fourth: **private data (email, memory, your files) never goes to an
+> endpoint that may train on it.** Mark each endpoint `private: true/false` and
+> let the harness refuse (or fall back to local) — the same "only stricter, never
+> looser" spirit as tool permissions.
+
+```mermaid
+flowchart TD
+    REQ["chat or agent request"] --> P{"Does the context hold private data?<br/>email, memory, personal files"}
+    P -->|yes| SAFE["local Ollama, or an endpoint<br/>marked private: true"]
+    P -->|no| PICK["the endpoint the user picked<br/>free tiers allowed"]
+    PICK --> RL{"HTTP 429, or the daily quota is used up?"}
+    RL -->|no| OK["stream the reply"]
+    RL -->|yes| FB["honour Retry-After, or fall back<br/>to local Ollama and say so in the UI"]
+```
 
 🔨 **Steps:**
 1. `core/llm/anthropic_provider.py` and `openai_provider.py` implementing the
    same `ChatProvider.stream_chat` interface (typed events and all) — **nothing
    else changes.** Point the OpenAI-compatible one at Ollama's `/v1` too, and
    compare it with your native Ollama provider.
-2. A provider/model switcher in the UI (local vs API). Read model ids from
+   **One `OpenAICompatibleProvider` serves every free service above**: give it
+   `base_url`, `api_key` and `model` instead of hardcoding OpenAI. Things that
+   differ from your Ollama provider (good practice for what you learned in
+   Phases 1–2):
+   - The stream is **SSE** (`data: {...}` lines, ending with `data: [DONE]`), not
+     NDJSON — you're now on the *reading* side of the format you send to the
+     browser.
+   - Text arrives in `choices[0].delta.content`; token counts in a final `usage`
+     object (some services only send it if you ask with
+     `"stream_options": {"include_usage": true}`).
+   - Tool calls come as `delta.tool_calls` with `arguments` as a **JSON string**,
+     streamed in pieces — and not every free model supports tools. Test before
+     you trust a model in an agent.
+2. **Endpoints as data, not code.** A small registry (like Phase 3's storage
+   report) of *name → base URL, key setting, private flag*: `nvidia`, `gemini`,
+   `groq`, `openrouter`, `cloudflare`… Keys go in `.env` (`NVIDIA_API_KEY`,
+   `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `CLOUDFLARE_API_TOKEN`
+   + `CLOUDFLARE_ACCOUNT_ID`) and through `config.py` — an endpoint with an empty
+   key is simply hidden. List each endpoint's models with `GET {base_url}/models`
+   (for OpenRouter, keep the `:free` ones) instead of hardcoding ids.
+3. **Rate limits are normal on free tiers.** Expect HTTP `429`. Read the
+   `Retry-After` header, wait or fall back to local Ollama, and show it in the UI
+   ("Groq: daily limit reached — using qwen3:4b"). Never retry in a tight loop.
+4. A provider/model switcher in the UI (local vs API, free endpoints badged
+   "free · may train" / "free · private"). Read model ids from
    settings — they change every few months, so never hardcode them.
-3. Show token usage / estimated cost for API calls.
-4. Turn on prompt caching for the Anthropic provider and watch the cached-token
+5. Show token usage / estimated cost for API calls.
+6. Turn on prompt caching for the Anthropic provider and watch the cached-token
    counts. *(Stretch: the Claude API can also compact long conversations on the
    server — compare it with your own compaction from Phase 5.)*
-5. Polish pass: error states, loading spinners, keyboard shortcuts, your own
+7. Polish pass: error states, loading spinners, keyboard shortcuts, your own
    visual design in `frontend/css/styles.css`.
-6. **Provider-neutral errors** (left as TODOs in
+8. **Provider-neutral errors** (left as TODOs in
    [backend/api/routes/models.py](backend/api/routes/models.py)):
    - `GET /api/models` catches `httpx2.ConnectError`, so the route knows the
      Ollama provider's HTTP library. An API provider raises different errors.
@@ -521,7 +662,10 @@ servers speak — including Ollama itself, at `http://localhost:11434/v1`.
      Handle that case too (empty list + a visible warning in the UI).
 
 ✅ **Done when:** you flip a dropdown from `qwen3` to `claude` and the same
-chat — tools included — keeps working.
+chat — tools included — keeps working. And you can do the same with a **free**
+endpoint (e.g. a big model on NVIDIA or Groq), see it fall back to local when
+the rate limit hits, and watch Atlas refuse to send your email agent's context
+to an endpoint marked "may train".
 
 ---
 
@@ -605,7 +749,9 @@ written instead of waiting for the whole reply.
 
 🔨 **Steps:**
 1. A `voice` extra in `pyproject.toml` (`uv sync --extra voice`) and settings in
-   `config.py`: STT model size, TTS voice, sample rate.
+   `config.py`: STT model size, TTS voice, sample rate. Whisper and Piper models
+   live on Hugging Face, so download and delete them through the Phase 3
+   Hugging Face source — they appear in the Models view and the storage report.
 2. `core/voice/stt.py`: `transcribe(audio) -> str` behind a small interface (the
    same idea as `ChatProvider`), so you can swap engines later.
 3. `core/voice/tts.py`: `synthesize(text) -> audio` (WAV or raw PCM), same idea.

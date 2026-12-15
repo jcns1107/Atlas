@@ -40,6 +40,18 @@ hover to read coordinates, and watch signal arcs fly while it thinks. The expand
 button turns it into a full-screen **presence view**, the groundwork for voice
 mode (Phase 15).
 
+## 📦 Nov 2026 — models from anywhere, and what it all weighs
+
+- **Model management goes multi-source (Phase 3).** A `ModelSource` interface in
+  `core/model_hub/` (search / download / delete / list installed) with one class
+  per place models live: the Ollama library, Hugging Face (GGUF via Ollama's
+  `hf.co/...` names; raw files via `huggingface_hub` for voice models), a local
+  `.gguf` file, and later other registries (ModelScope, direct URLs).
+- **Storage usage everywhere.** Each chat, model and character shows its size,
+  and `GET /api/storage` (`core/storage_usage/`) reports the total per category.
+  Sizes are computed on read, never stored. Every phase that adds a data folder
+  registers it there (one line).
+
 ## ✅ Phase 0 — Scaffold (done for you)
 - [x] Project structure, git, `.gitignore`, `.env.example`
 - [x] Docs: README, CLAUDE.md, ARCHITECTURE, ROADMAP, GUIDE
@@ -63,9 +75,9 @@ Everything below is **yours to implement**.
 - [x] Conversation store + routes (`/api/conversations`): create / list / get / rename / delete
 - [x] Frontend (Claude): chat list in the sidebar (new, open, rename, delete; `#/c/<id>`
       links survive a reload), per-chat model, thinking and instructions fields
-- [ ] Save the messages: `ChatRequest.conversation_id`, then store the request's
+- [x] Save the messages: `ChatRequest.conversation_id`, then store the request's
       messages + the reply after streaming (GUIDE Phase 2, step 8)
-- [ ] Apply the chat's system prompt in `/api/chat` (the UI already saves it on the chat)
+- [x] Apply the chat's system prompt in `/api/chat` (the UI already saves it on the chat)
 - [x] Markdown rendering in the UI — done by Claude with the HUD (`frontend/js/markdown.js`)
 - [x] Collapsible "thinking" block + think on/off toggle — backend: `think` through
       schema → route → provider, typed `StreamChunk`s; frontend (Claude): Thinking
@@ -73,16 +85,53 @@ Everything below is **yours to implement**.
 - [x] Token usage / "context used" display — backend: `done` chunk with
       `prompt_tokens` / `output_tokens`; frontend (Claude): reply meta, Stream panel,
       Session meter + core arc (amber past 75%)
-- [ ] (Backend) Send `context_window` on the `done` chunk so the UI stops mirroring
+- [x] (Backend) Send `context_window` on the `done` chunk so the UI stops mirroring
       `num_ctx` in `frontend/js/telemetry.js`
-- [ ] (Backend) Check whether `prompt_eval_count` excludes cached tokens
+- [x] (Backend) Check whether `prompt_eval_count` excludes cached tokens
       (`prompt_eval_cached_count`) — send two messages and compare
+- [x] (Backend) `size_bytes` on `ConversationSummary` + the full conversation,
+      from the file's `stat().st_size` (computed on read, not saved in the JSON)
+- [x] Frontend (Claude): show the chat's size in its settings
+- [ ] Frontend (Claude): tidy the `NUM_CTX = 8192` fallback in `frontend/js/telemetry.js`.
+      It's used until the first `done` chunk brings `context_window`, so after you
+      change `ollama_num_ctx` in `.env` the meter is briefly wrong
 
-## ⬜ Phase 3 — Model management
+## ⬜ Phase 3 — Model management (any source) + storage
 - [ ] Implement the hardware recommender + `/api/models/recommend`
-- [ ] Capability badges from `/api/show` (tools / thinking / vision)
+- [ ] Capability badges from `/api/show` (tools / thinking / vision / embedding)
+    - `/api/show` is one request per model: 15 models = 15 calls every time the
+      Models view opens. Two cheap fixes, pick one: `asyncio.gather` them
+      (parallel), or cache by the model's `digest` from `/api/tags` (same digest =
+      same capabilities, forever)
 - [ ] Surface recommendations in the UI
-- [ ] Pull/delete models from the UI (`/api/pull` proxy to Ollama)
+- [ ] `ModelSource` interface in `core/model_hub/`: `search` / `download`
+      (yields progress) / `delete` / `list_installed` (name, size, source)
+- [ ] Switch streaming responses from `StreamingResponse` to `EventSourceResponse`
+      (`api/routes/chat.py` today; the pull progress below streams too)
+- [ ] Ollama source: `POST /api/models/pull` (SSE progress) + `DELETE /api/models/{name}`
+      → Ollama `/api/pull` + `/api/delete`
+    - DELETE with a body: `client.delete(url)` has no `json=` parameter. Use the
+      generic form: `client.request("DELETE", url, json={...})`
+- [ ] Hugging Face source, GGUF: search with `huggingface_hub`, pick a quant,
+      pull through Ollama as `hf.co/<user>/<repo>:<quant>`
+    - Very big models are split (`model-Q4_K_M-00001-of-00003.gguf`,
+      `…-00002-of-00003.gguf`, …): treat a split set as one choice. Expect them
+      only on big models you probably can't run anyway
+- [ ] Hugging Face source, raw files: `hf_hub_download` into the HF cache;
+      delete via `scan_cache_dir()` → `delete_revisions()`; `hf_token` in settings
+    - ⚠️ Windows: the cache uses symlinks (`snapshots/` → `blobs/`). Without
+      Developer Mode, Windows may not let normal users create them, and the cache
+      falls back to copying files (works, uses more disk). If you see a symlink
+      warning, check the cache guide's "Limitations" for your installed version
+- [ ] Local file source: import a `.gguf` (`/api/blobs` + `/api/create`)
+- [ ] (Stretch) other registries: ModelScope, direct URL downloads
+- [ ] Delete safety: confirm, and warn if a chat/agent still uses the model
+- [ ] Storage report: `core/storage_usage/` + `GET /api/storage` — bytes per
+      category (conversations, models per source; later agents, characters,
+      skills, memory DB, RAG index) + live RAM/VRAM from `/api/ps`
+- [ ] Frontend (Claude): one Models view (all sources, source badge, size,
+      use / delete, download with progress) + a storage panel
+- [ ] (Stretch) GPU VRAM detection in the recommender
 
 ## ⬜ Phase 4 — Built-in tools & the harness loop
 - [ ] Tool interface + registry (name, schema, function, permission)
@@ -138,10 +187,17 @@ Everything below is **yours to implement**.
 ## ⬜ Phase 11 — Characters
 - [ ] Persona schema (voice, backstory, avatar, sampling)
 - [ ] Character builder UI
+- [ ] Register `data/characters/` in the storage report; show each character's size
 - [ ] (Stretch) a TTS voice per character (after Phase 15)
 
 ## ⬜ Phase 12 — API models + polish
 - [ ] Anthropic + OpenAI(-compatible) providers behind the same interface
+- [ ] Free hosted endpoints through the one OpenAI-compatible provider (NVIDIA,
+      Gemini, Groq, OpenRouter `:free`, Cloudflare Workers AI — see GUIDE Phase 12):
+      endpoint registry (base URL, key setting, `private` flag), models from
+      `GET /models`, `429`/`Retry-After` handling with fallback to local
+- [ ] Privacy gate: private data (email, memory, files) never goes to an endpoint
+      that may train on it
 - [ ] Provider/model switcher; model ids from settings; cost & token display
 - [ ] Prompt caching on the Anthropic provider
 - [ ] Provider-neutral errors: move `ConnectError` handling out of `api/routes/models.py`, and handle Ollama error responses (not just "not running") — see TODOs there
@@ -161,7 +217,8 @@ Everything below is **yours to implement**.
 - [ ] (Optional) compare with Pydantic AI
 
 ## ⬜ Phase 15 — Voice mode
-- [ ] `voice` extra + settings (STT model, TTS voice, sample rate)
+- [ ] `voice` extra + settings (STT model, TTS voice, sample rate); download the
+      Whisper/Piper models through the Hugging Face model source
 - [ ] STT: `core/voice/stt.py` (faster-whisper) + `POST /api/voice/transcribe`
 - [ ] TTS: `core/voice/tts.py` (Piper or Kokoro) + `POST /api/voice/speak`
 - [ ] Speak sentence by sentence while the reply streams

@@ -194,10 +194,39 @@ const popInput = $("instructions-input");
 function showInstructionsDot() {
   $("instructions-dot").hidden = !chat.current.system_prompt.trim();
 }
+/** 1536 → "1.5 KB". Binary units (1 KB = 1024 B), like the OS file explorer. */
+function formatBytes(n) {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let i = -1;
+  do {
+    n /= 1024;
+    i++;
+  } while (n >= 1024 && i < units.length - 1);
+  return `${n.toFixed(n < 10 ? 1 : 0)} ${units[i]}`;
+}
+
+/** Ask the backend for the chat's current size: it grows with every reply, so never cache it. */
+function showChatSize() {
+  const el = $("chat-size");
+  el.hidden = true;
+  const id = chat.current.id;
+  if (!id) return; // a new chat has no file yet
+  getConversation(id)
+    .then((conv) => {
+      // Skip if the backend has no size_bytes, or the user switched chats meanwhile.
+      if (typeof conv.size_bytes !== "number" || chat.current.id !== id) return;
+      el.textContent = `${formatBytes(conv.size_bytes)} on disk`;
+      el.hidden = false;
+    })
+    .catch(() => {}); // the size is a nice-to-have; never break the popover over it
+}
+
 function togglePop(open = pop.hidden) {
   pop.hidden = !open;
   popBtn.setAttribute("aria-expanded", String(open));
   if (open) {
+    showChatSize();
     popInput.value = chat.current.system_prompt;
     const note = $("instructions-note");
     // Say plainly when the backend can't apply them yet.

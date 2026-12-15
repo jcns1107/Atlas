@@ -36,6 +36,10 @@ rag = ["numpy>=2.0", "sqlite-vec>=0.1.6"]
 api = ["anthropic>=1.0", "openai>=2.0"]
 # Phases 13-14: vector DB + frameworks — adopt once you grok the basics.
 frameworks = ["chromadb>=1.0", "llama-index>=0.14", "langgraph>=1.0"]
+# Phase 3: models 
+models = [
+    "huggingface-hub>=2.2.0",
+]
 
 # Developer tools — installed by default with `uv sync` (uv's "dev" group).
 [dependency-groups]
@@ -48,6 +52,10 @@ target-version = "py311"
 [tool.ruff.lint]
 # A sensible starter set: pyflakes, pycodestyle, isort, bugbear, pyupgrade.
 select = ["E", "F", "I", "B", "UP"]
+
+[tool.ruff.lint.flake8-bugbear]
+# `Depends(...)` in a default argument is how FastAPI injects dependencies, not a bug.
+extend-immutable-calls = ["fastapi.Depends"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

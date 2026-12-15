@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     openai_api_key: str = ""
     jev_api_key: str = ""  # hosted Jev decision model (TypeSafe)
+    hf_token: str = ""
 
 
 settings = Settings()

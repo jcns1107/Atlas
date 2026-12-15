@@ -1,13 +1,14 @@
 from __future__ import annotations
-from pathlib import Path
-import re
-import os
+
 import logging
-from datetime import datetime, timezone
+import os
+import re
+from datetime import UTC, datetime
+from pathlib import Path
 
 from pydantic import ValidationError
 
-from backend.core.conversations.models import Conversation, CONVERSATION_ID_PATTERN
+from backend.core.conversations.models import CONVERSATION_ID_PATTERN, Conversation
 
 logger = logging.getLogger(__name__)
 
@@ -20,6 +21,12 @@ class ConversationNotFoundError(Exception):
 
 class ConversationExistsError(Exception):
     """Raised when a conversation already exists in the store."""
+
+    pass
+
+
+class ConversationNotValid(Exception):
+    """Raised when a conversation is not valid."""
 
     pass
 
@@ -58,7 +65,12 @@ class ConversationStore:
             text = path.read_text(encoding="utf-8")
         except FileNotFoundError:
             raise ConversationNotFoundError(f"Conversation {id} not found.") from None
-        return Conversation.model_validate_json(text)
+
+        try:
+            return Conversation.model_validate_json(text)
+        except ValidationError as exc:
+            logger.warning("Conversation %s is not valid: %s", id, exc)
+            raise ConversationNotValid(f"Conversation {id} is not valid.") from exc
 
     def list(self) -> list[Conversation]:
         """List all conversations."""
@@ -82,7 +94,7 @@ class ConversationStore:
         path = self._path(conv.id)
         if not path.exists():
             raise ConversationNotFoundError(f"Conversation {conv.id} not found.") from None
-        conv.updated_at = datetime.now(timezone.utc)
+        conv.updated_at = datetime.now(UTC)
         self._write(path, conv)
         return conv
 
@@ -91,5 +103,13 @@ class ConversationStore:
         path = self._path(id)
         try:
             path.unlink()
+        except FileNotFoundError:
+            raise ConversationNotFoundError(f"Conversation {id} not found.") from None
+
+    def size(self, id: str) -> int:
+        """Get the size of a conversation file in bytes."""
+        path = self._path(id)
+        try:
+            return path.stat().st_size
         except FileNotFoundError:
             raise ConversationNotFoundError(f"Conversation {id} not found.") from None
